@@ -1,36 +1,33 @@
 -- lua/venv-selector/path.lua
 --
--- Global selection state (what the public API and picker highlighting read) and the PATH entry
--- of the active environment.
-
-require("venv-selector.types")
+-- Active selection state, PATH manipulation, DAP integration, and buffer/workspace helpers.
 
 local M = {}
 
 ---@type string|nil
-M.current_python_path = nil -- Full path to the selected python executable.
+M.current_python_path = nil
 
 ---@type string|nil
-M.current_venv_path = nil -- Environment root (parent of bin/Scripts).
+M.current_venv_path = nil
 
 ---@type string|nil
-M.current_source = nil -- Where the selection came from (cwd/workspace/pipx/etc).
+M.current_source = nil
 
 ---@type venv-selector.VenvType|nil
-M.current_type = nil -- "venv", "anaconda", "uv", ...
+M.current_type = nil
 
 local PATH_SEP = vim.fn.has("win32") == 1 and ";" or ":"
 
 ---@type string|nil
-local path_dir = nil -- The directory this module currently has at the front of PATH.
+local path_dir = nil
 
----Put `dir` (or nothing) at the front of PATH, replacing the directory placed there before.
 ---@param dir string|nil
 local function set_path_dir(dir)
-    local parts = vim.split(vim.env.PATH or "", PATH_SEP, { plain = true, trimempty = true })
-    parts = vim.tbl_filter(function(p)
-        return p ~= path_dir and p ~= dir
-    end, parts)
+    local parts = vim.iter(vim.split(vim.env.PATH or "", PATH_SEP, { plain = true, trimempty = true }))
+        :filter(function(p)
+            return p ~= path_dir and p ~= dir
+        end)
+        :totable()
     if dir then
         table.insert(parts, 1, dir)
     end
@@ -38,10 +35,10 @@ local function set_path_dir(dir)
     path_dir = dir
 end
 
----Activate `dir` (typically .../bin or .../Scripts) on PATH. No-op if terminal activation is off.
+---Activate `dir` (typically .../bin or .../Scripts) on PATH.
 ---@param dir string
 function M.add(dir)
-    if require("venv-selector.config").user_settings.options.activate_venv_in_terminal == true then
+    if require("venv-selector.config").user_settings.options.activate_venv_in_terminal then
         set_path_dir(dir)
     end
 end
@@ -56,18 +53,50 @@ end
 ---Configure dap-python (if installed) to use the selected python interpreter.
 ---@param python_path string
 function M.update_python_dap(python_path)
-    local has_dap_python, dap_python = pcall(require, "dap-python")
-    if has_dap_python and pcall(require, "dap") then
+    local dap_python = vim.npcall(require, "dap-python")
+    if dap_python and vim.npcall(require, "dap") then
         dap_python.resolve_python = function()
             return python_path
         end
     end
 end
 
----@return string|nil dir directory of the current buffer's file
-function M.get_current_file_directory()
-    local name = vim.api.nvim_buf_get_name(0)
-    return name ~= "" and vim.fn.fnamemodify(name, ":p:h") or nil
+---@param bufnr? integer
+---@return boolean
+function M.is_python_buf(bufnr)
+    return type(bufnr) == "number"
+        and bufnr > 0
+        and vim.api.nvim_buf_is_valid(bufnr)
+        and vim.bo[bufnr].buftype == ""
+        and vim.bo[bufnr].filetype == "python"
+end
+
+---@param bufnr? integer
+---@return string|nil
+function M.file_dir(bufnr)
+    local name = vim.api.nvim_buf_get_name(bufnr or 0)
+    return name ~= "" and vim.fs.dirname(name) or nil
+end
+
+---Workspace folders of LSP clients attached to `bufnr`.
+---@param bufnr integer
+---@return string[]
+function M.workspace_folders(bufnr)
+    local folders = vim.iter(vim.lsp.get_clients({ bufnr = bufnr }))
+        :map(function(c)
+            return c.workspace_folders or {}
+        end)
+        :flatten()
+        :map(function(f)
+            return f.name
+        end)
+        :filter(function(n)
+            return type(n) == "string" and n ~= ""
+        end)
+        :unique()
+        :totable()
+    require("venv-selector.config").log.debug("Workspace folders:", folders)
+    return folders
 end
 
 return M

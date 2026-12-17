@@ -253,7 +253,7 @@ Edit your `~/.config/nvim/lua/chadrc.lua` file like this:
 M.ui = {
   statusline = {
     modules = {
-      venv = require("venv-selector.statusline.nvchad").render -- this is what makes nvchad call the function in options.statusline.nvchad
+      venv = function() return require("venv-selector").statusline("nvchad") end -- calls options.statusline_func.nvchad if set
     },
     order = { "mode", "file", "git", "%=", "lsp_msg", "diagnostics", "venv", "lsp", "cwd" } -- "venv" is the location of output from the function it calls
   }

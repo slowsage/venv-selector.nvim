@@ -26,6 +26,7 @@ The short table below is a compact summary. Each entry links to the detailed sec
 | [⛔ `vs.deactivate()`](#deactivate) | `nil` | Deactivate the venv for the current buffer: restore baseline LSP, cleanup env vars/PATH. |
 | [🛑 `vs.stop_lsp_servers()`](#stop_lsp_servers) | `nil` | Stop plugin-managed Python LSP clients for the current buffer. |
 | [🔄 `vs.restart_lsp_servers()`](#restart_lsp_servers) | `nil` | Restart plugin-managed Python LSP clients for the current buffer. |
+| [🎛️ `vs.statusline(kind?)`](#statusline) | `string` | Render active venv for statuslines (`"lualine"`, `"nvchad"`, or custom). |
 
 <br>
 

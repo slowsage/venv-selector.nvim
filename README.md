@@ -1,7 +1,7 @@
 <div align="center">
   <h1>🎉 venv-selector.nvim</h1>
   <p>
-    <a href="https://neovim.io"><img alt="Neovim >=0.11" src="https://img.shields.io/badge/Neovim-%3E%3D0.11-blue"></a>
+    <a href="https://neovim.io"><img alt="Neovim >=0.13" src="https://img.shields.io/badge/Neovim-%3E%3D0.13-blue"></a>
     <a href="LICENCE.md"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-brightgreen"></a>
     <a href="README.md"><img alt="README" src="https://img.shields.io/badge/docs-README-blue"></a>
       <a href="docs/USAGE.md"><img alt="USAGE" src="https://img.shields.io/badge/docs-USAGE-blue"></a>
@@ -78,7 +78,7 @@ With the above settings, the plugin is lazy-loaded and activated on python files
 
 The `:VenvSelectLog` command is available if you set the `log_level` [option](docs/OPTIONS.md) to `DEBUG` or `TRACE`. This shows a detailed log of what the plugin is doing when you pick a virtual environment in the picker.
 
-The `:VenvSelectCache` command is only available if the `cached_venv_automatic_activation` [option](docs/OPTIONS.md) is `false`. This means you have turned off automatic activation of cached venvs and this command will let you manually activate them from cache.
+The `:VenvSelectCached` command is only available if the `cached_venv_automatic_activation` [option](docs/OPTIONS.md) is `false`. This means you have turned off automatic activation of cached venvs and this command will let you manually activate them from cache.
 
 <br>
  
@@ -103,11 +103,10 @@ The `:VenvSelectCache` command is only available if the `cached_venv_automatic_a
 
 ## 🧩 Requirements
 
-- Neovim >= 0.11
+- Neovim >= 0.13
 - `fd` or `fdfind` required for default searches
-- A picker plugin (Telescope is shown in picture)
+- A picker plugin (`telescope`, `fzf-lua`, `snacks`, `mini-pick`) or built-in `vim.ui.select`
 - `nvim-dap`, `nvim-dap-python`, `debugpy` — for debugger integration (optional)
-- `nvim-notify` — for nicer notifications (optional)
 - Nerd Font — for icons in certain pickers/statuslines (optional)
 
 <br>
