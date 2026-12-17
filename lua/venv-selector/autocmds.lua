@@ -137,6 +137,28 @@ function M.create()
         end,
     })
 
+    -- A python LSP may attach after the uv flow already restarted the clients that existed
+    -- at that time (uv is fast when its env is cached, LSP startup is not). Apply the
+    -- buffer's uv python to such late clients.
+    vim.api.nvim_create_autocmd("LspAttach", {
+        group = uv_group,
+        callback = function(args)
+            ---@cast args venv-selector.AutocmdArgs
+            local bufnr = args.buf
+            local client = vim.lsp.get_client_by_id(args.data and args.data.client_id)
+            if not client or not is_normal_python_buf(bufnr) or is_disabled(bufnr) then return end
+            if client.config and client.config._venv_selector == true then return end
+
+            local hooks = require("venv-selector.hooks")
+            local python = vim.b[bufnr].venv_selector_uv_last_python
+            if not hooks.is_python_lsp(client) or not python or python == "" then return end
+
+            local root = require("venv-selector.project_root").key_for_buf(bufnr)
+            hooks.clear_restart_memo_for_root(root)
+            hooks.dynamic_python_lsp_hook(python, "uv", bufnr)
+        end,
+    })
+
     vim.api.nvim_create_autocmd("BufWritePost", {
         group = uv_group,
         callback = function(args)

@@ -280,10 +280,23 @@ end
 local function client_attached_to_buf(client, bufnr)
     local ab = client.attached_buffers
     if type(ab) == "table" then
-        return ab[bufnr] == true
+        -- Value type varies by Neovim version (true, or the filetype string on newer
+        -- versions), so test for presence rather than `== true`.
+        return ab[bufnr] ~= nil
     end
     local bufs = attached_python_bufs(client)
-    return bufs[bufnr] == true
+    return bufs[bufnr] ~= nil
+end
+
+---True if a plugin-restarted client is already configured for this python.
+---@param client any
+---@param venv_python string|nil
+---@return boolean
+local function already_uses_python(client, venv_python)
+    if not venv_python or venv_python == "" then return false end
+    local cfg = client.config or {}
+    return cfg._venv_selector == true
+        and vim.tbl_get(cfg.settings or {}, "python", "pythonPath") == venv_python
 end
 
 ---@param venv_python string|nil
@@ -304,7 +317,7 @@ local function restart_all_python_lsps(venv_python, env_type, bufnr)
     local by_key = {}
 
     for _, c in ipairs(vim.lsp.get_clients()) do
-        if is_python_lsp(c) then
+        if is_python_lsp(c) and not already_uses_python(c, venv_python) then
             local root = (c.config and c.config.root_dir) or ""
 
             local include = false
