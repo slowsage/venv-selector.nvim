@@ -1,25 +1,11 @@
 -- lua/venv-selector/venv.lua
 --
--- Activation + global state coordinator for venv-selector.nvim.
+-- Activation: makes a python interpreter the active environment of this Neovim process.
 --
--- Responsibilities:
--- - Single activation implementation (do_activate):
---     - Validate interpreter exists
---     - Skip if already active
---     - Update global state (path.current_*)
---     - Record per-buffer session state (vim.b[bufnr].venv_selector_last_*)
---     - Update active project root (for UI + cache + LSP scoping)
---     - Invoke hooks (LSP restart hook should be gated)
---     - Save cache (unless opts.save_cache=false; uv caches are skipped in cached_venv.save)
---     - Update PATH and environment variables
---     - Call optional user callback
--- - Provide buffer-aware activation entrypoint: activate_for_buffer()
--- - Provide backwards-compatible activation entrypoint: activate()
--- - Environment variable helpers (set/unset)
---
--- Design notes:
--- - active_project_root is a module-local value so it can be used as a stable "last activated" root.
--- - Per-buffer session memory enables correct switching even when persistent cache is disabled.
+-- Activating records the selection (path.current_*, per-buffer b:venv_selector_last_*), updates
+-- PATH and VIRTUAL_ENV / CONDA_PREFIX, and only then runs the hooks (by default the one that
+-- restarts language servers started in another environment, see hooks.lua) so that anything
+-- started from there on inherits the new environment.
 
 require("venv-selector.types")
 local path = require("venv-selector.path")
@@ -28,97 +14,90 @@ local log = require("venv-selector.logger")
 
 local M = {}
 
----@type string|nil
-local active_project_root = nil
-
----@return string|nil
-function M.active_project_root()
-    return active_project_root
+---@param source string
+function M.set_source(source)
+    path.current_source = source
 end
 
+---Export VIRTUAL_ENV (or CONDA_PREFIX for anaconda) for `root`; nil removes both.
+---@param root string|nil
+---@param env_type string|nil
+local function export_env(root, env_type)
+    if config.user_settings.options.set_environment_variables == true then
+        local conda = env_type == "anaconda"
+        vim.env.VIRTUAL_ENV = not conda and root or nil
+        vim.env.CONDA_PREFIX = conda and root or nil
+    end
+end
+
+---Remove the active environment (PATH, environment variables, selection state).
 ---@param bufnr? integer
 function M.clear_active_state(bufnr)
-    -- Remove the environment first: remove_current() needs current_python_path.
+    log.debug("Clearing the active environment")
     path.remove_current()
-    M.unset_env_variables()
+    export_env(nil)
     require("venv-selector.hooks").env_changed(nil)
 
-    path.current_python_path = nil
-    path.current_venv_path = nil
-    path.current_type = nil
-    path.current_source = nil
-    active_project_root = nil
+    path.current_python_path, path.current_venv_path, path.current_type, path.current_source = nil, nil, nil, nil
     vim.g.venv_selector_activated = false
 
     if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
-        vim.b[bufnr].venv_selector_cached_applied = nil
         vim.b[bufnr].venv_selector_last_python = nil
         vim.b[bufnr].venv_selector_last_type = nil
     end
 end
 
----@type string|nil
-path.current_source = nil
-
-
----@param source string
-function M.set_source(source)
-    log.trace('Setting require("venv-selector").source() to \'' .. source .. "'")
-    path.current_source = source
-end
-
 ---@param python_path string
 ---@param env_type string
 ---@param bufnr? integer
----@param opts? { save_cache?: boolean, check_lsp?: boolean }
+---@param opts? { save_cache?: boolean } save_cache=false for automatic restores (default: save, and
+---  clear the buffer's "deactivated" flag, since this is then a user choice)
 ---@return boolean
-local function do_activate(python_path, env_type, bufnr, opts)
+function M.activate_for_buffer(python_path, env_type, bufnr, opts)
     opts = opts or {}
-
-    if not python_path or python_path == "" then
-        return false
-    end
-
-    if vim.fn.filereadable(python_path) ~= 1 then
-        return false
-    end
-
     env_type = env_type or "venv"
 
-    if path.current_python_path == python_path and path.current_type == env_type then
-        vim.g.venv_selector_activated = true
-        active_project_root = require("venv-selector.project_root").key_for_buf(bufnr)
-        return true
+    if not python_path or vim.fn.filereadable(python_path) ~= 1 then
+        return false
+    end
+    if bufnr and (not vim.api.nvim_buf_is_valid(bufnr) or vim.bo[bufnr].buftype ~= "") then
+        bufnr = nil
     end
 
-    path.current_python_path = python_path
-    path.current_venv_path = path.get_base(python_path)
-    path.current_type = env_type
-
-    if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+    if bufnr then
         vim.b[bufnr].venv_selector_last_python = python_path
         vim.b[bufnr].venv_selector_last_type = env_type
+        if opts.save_cache ~= false then
+            vim.b[bufnr].venv_selector_disabled = nil
+        end
     end
 
-    local pr = require("venv-selector.project_root").key_for_buf(bufnr)
-    active_project_root = pr
+    if path.current_python_path ~= python_path or path.current_type ~= env_type then
+        path.current_python_path = python_path
+        path.current_type = env_type
+        -- Windows conda keeps python.exe in the environment root; everything else in bin/Scripts.
+        local bin = vim.fs.dirname(python_path)
+        path.current_venv_path = (env_type == "anaconda" and vim.fn.has("win32") == 1) and bin or vim.fs.dirname(bin)
 
-    local cache = require("venv-selector.cached_venv")
-    if opts.save_cache ~= false then
-        cache.save(python_path, env_type, bufnr)
-    end
+        if opts.save_cache ~= false then
+            require("venv-selector.cached_venv").save(python_path, env_type, bufnr)
+        end
 
-    -- Environment first: language servers (re)started by the hooks inherit it.
-    M.update_paths(python_path, env_type)
-    require("venv-selector.hooks").env_changed(python_path)
+        log.debug(("Activated %s environment: %s"):format(env_type, python_path))
 
-    for _, hook in pairs(config.user_settings.hooks) do
-        hook(python_path, env_type, bufnr)
-    end
+        -- Environment first: language servers (re)started by the hooks inherit it.
+        path.add(bin)
+        path.update_python_dap(python_path)
+        export_env(path.current_venv_path, env_type)
+        require("venv-selector.hooks").env_changed(python_path)
 
-    local on_venv_activate_callback = config.user_settings.options.on_venv_activate_callback
-    if on_venv_activate_callback ~= nil then
-        on_venv_activate_callback()
+        for _, hook in pairs(config.user_settings.hooks) do
+            hook(python_path, env_type, bufnr)
+        end
+
+        if config.user_settings.options.on_venv_activate_callback ~= nil then
+            config.user_settings.options.on_venv_activate_callback()
+        end
     end
 
     vim.g.venv_selector_activated = true
@@ -126,90 +105,10 @@ local function do_activate(python_path, env_type, bufnr, opts)
 end
 
 ---@param python_path string
----@param env_type string
----@param bufnr? integer
----@param opts? { save_cache?: boolean }
----@return boolean
-function M.activate_for_buffer(python_path, env_type, bufnr, opts)
-    opts = opts or {}
-
-    if bufnr ~= nil then
-        if (not vim.api.nvim_buf_is_valid(bufnr)) or vim.bo[bufnr].buftype ~= "" then
-            bufnr = nil
-        end
-    end
-
-    -- Manual activation clears per-buffer disable flag.
-    -- Convention: picker/user activation uses save_cache=true (default); auto-restore uses save_cache=false.
-    if bufnr and vim.api.nvim_buf_is_valid(bufnr) and opts.save_cache ~= false then
-        vim.b[bufnr].venv_selector_disabled = nil
-    end
-
-    return do_activate(python_path, env_type, bufnr, opts)
-end
-
----@param python_path string
 ---@param env_type venv-selector.VenvType
 ---@return boolean
 function M.activate(python_path, env_type)
-    local bufnr = vim.api.nvim_get_current_buf()
-    return M.activate_for_buffer(python_path, env_type, bufnr, { save_cache = true })
-end
-
----@param venv_path string
----@param env_type string
-function M.update_paths(venv_path, env_type)
-    path.add(path.get_base(venv_path))
-    path.update_python_dap(venv_path)
-    path.save_selected_python(venv_path)
-
-    if env_type == "anaconda" then
-        M.unset_env("VIRTUAL_ENV")
-
-        local base_path
-        if vim.fn.has("Win32") == 1 then
-            base_path = path.get_base(venv_path)
-        else
-            base_path = path.get_base(path.get_base(venv_path))
-        end
-
-        if base_path then
-            M.set_env(base_path, "CONDA_PREFIX")
-        else
-            M.unset_env("CONDA_PREFIX")
-        end
-    else
-        local base_path = path.get_base(path.get_base(venv_path))
-        M.unset_env("CONDA_PREFIX")
-
-        if base_path then
-            M.set_env(base_path, "VIRTUAL_ENV")
-        else
-            M.unset_env("VIRTUAL_ENV")
-        end
-    end
-end
-
----@param env_variable_value string
----@param env_variable_name string
-function M.set_env(env_variable_value, env_variable_name)
-    if config.user_settings.options.set_environment_variables == true then
-        vim.fn.setenv(env_variable_name, env_variable_value)
-    end
-end
-
----@param env_variable_name string
-function M.unset_env(env_variable_name)
-    if config.user_settings.options.set_environment_variables == true then
-        if vim.fn.getenv(env_variable_name) ~= nil then
-            vim.env[env_variable_name] = nil
-        end
-    end
-end
-
-function M.unset_env_variables()
-    vim.env.VIRTUAL_ENV = nil
-    vim.env.CONDA_PREFIX = nil
+    return M.activate_for_buffer(python_path, env_type, vim.api.nvim_get_current_buf())
 end
 
 return M

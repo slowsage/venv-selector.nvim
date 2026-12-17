@@ -117,13 +117,11 @@ local M = {}
 ---@field cached_venv_automatic_activation boolean
 ---@field activate_venv_in_terminal boolean
 ---@field set_environment_variables boolean
----@field notify_user_on_venv_activation boolean
 ---@field override_notify boolean
 ---@field search_timeout number
 ---@field log_level? venv-selector.LogLevel
 ---@field debug? boolean|venv-selector.LogLevel  -- backward compatible
 ---@field fd_binary_name? string
----@field require_lsp_activation boolean
 ---@field shell? table
 ---@field on_telescope_result_callback? fun(filename: string): string
 ---@field picker_filter_type "substring"|"character"
@@ -147,14 +145,6 @@ local M = {}
 ---@field detected? table
 
 
----@class venv-selector.ConfigModule
----@field user_settings venv-selector.Settings
----@field get_default_searches fun(): venv-selector.SearchCommands
----@field store fun(settings?: venv-selector.Settings): venv-selector.Settings
----@field get_user_options fun(): venv-selector.Options
----@field get_user_settings fun(): venv-selector.Settings
----@field get_defaults fun(): venv-selector.Settings
-
 ---@alias venv-selector.PickerName
 ---| "telescope"
 ---| "fzf-lua"
@@ -175,24 +165,6 @@ local M = {}
 ---@field module? string Module to require to consider it installed; nil means always available
 
 
----@class venv-selector.LspCmdEnv
----@field cmd_env table<string, string>
-
----@class venv-selector.LspClientConfig
----@field settings? table
----@field cmd_env? table<string, string>
----@field capabilities? table
----@field handlers? table
----@field on_attach? fun(...)
----@field init_options? table
-
----@class venv-selector.RestartMemo
----@field py string
----@field ty string
-
-
----@class venv-selector.AutocmdArgs
----@field buf integer
 
 ---@class venv-selector.InitModule
 ---@field setup fun(conf?: venv-selector.Settings)
@@ -205,8 +177,6 @@ local M = {}
 ---@field stop_lsp_servers fun()
 ---@field activate_from_path fun(python_path: string)
 ---@field deactivate fun()
-
----@alias venv-selector.ActivationReason "read"|"filetype"|"enter"
 
 ---@alias venv-selector.LogLevel "TRACE"|"DEBUG"|"INFO"|"WARNING"|"ERROR"|"NONE"
 
@@ -225,28 +195,13 @@ local M = {}
 ---@field on_telescope_result_callback? fun(line: string, source: string): string
 ---@field on_fd_result_callback? fun(line: string, source: string): string
 
----@class venv-selector.SearchModule
----@field active_jobs table<integer, venv-selector.ActiveJobState>
-
 ---@class venv-selector.MiniPickItem: venv-selector.SearchResult
 ---@field text string
 
 
----@alias venv-selector.UserCommandOpts vim.api.keyset.user_command
 
 
 
----@class venv-selector.SystemResult
----@field code integer
----@field signal integer?
----@field stdout string?
----@field stderr string?
-
-
-
----@class venv-selector.VenvActivateOpts
----@field save_cache? boolean
----@field check_lsp? boolean
 
 
 

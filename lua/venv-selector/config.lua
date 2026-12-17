@@ -257,12 +257,10 @@ local default_settings = {
         cached_venv_automatic_activation = true,
         activate_venv_in_terminal = true,
         set_environment_variables = true,
-        notify_user_on_venv_activation = false,
         override_notify = true,
         search_timeout = 5,
         debug = false,
         fd_binary_name = nil, -- filled in by finalize_settings()
-        require_lsp_activation = true,
         on_telescope_result_callback = nil,
         picker_filter_type = "substring",
         selected_venv_marker_color = "#00FF00",
@@ -395,13 +393,6 @@ end
 ---@return venv-selector.Settings
 function M.get_user_settings()
     return M.user_settings
-end
-
----Return a finalized copy of the defaults (no user overrides).
----
----@return venv-selector.Settings defaults
-function M.get_defaults()
-    return finalize_settings(vim.deepcopy(default_settings))
 end
 
 return M

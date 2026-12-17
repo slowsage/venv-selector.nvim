@@ -28,10 +28,6 @@ options = {
   -- If true, sets VIRTUAL_ENV or CONDA_PREFIX in Neovim's environment on activation.
   set_environment_variables = true,
 
-  -- notify_user_on_venv_activation = false,    -- default: false (boolean)
-  -- Show a user notification when a venv is activated.
-  notify_user_on_venv_activation = false,
-
   -- override_notify = true,                    -- default: true (boolean)
   -- If true and nvim-notify is available, use it instead of vim.notify.
   override_notify = true,
@@ -47,10 +43,6 @@ options = {
   -- fd_binary_name = nil,                      -- default: auto-detected (string|nil)
   -- Force the fd binary name (e.g., "fd" or "fdfind"). Nil = auto-detect.
   fd_binary_name = nil,
-
-  -- require_lsp_activation = true,             -- default: true (boolean)
-  -- If true, wait for LSP workspace detection before applying environment (helps avoid premature activation).
-  require_lsp_activation = true,
 
   -- shell = { shell = vim.o.shell, shellcmdflag = vim.o.shellcmdflag } -- default (table)
   -- Override the shell and shellcmdflag used to run search commands (useful for fish/zsh configs).

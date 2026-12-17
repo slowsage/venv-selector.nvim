@@ -52,7 +52,7 @@ function M.register()
     if not cached_venv.cache_auto_enabled() and cached_venv.cache_feature_enabled() then
         vim.api.nvim_create_user_command("VenvSelectCached", function()
             local cache = require("venv-selector.cached_venv")
-            cache.retrieve()
+            cache.restore(vim.api.nvim_get_current_buf(), true)
         end, { nargs = "*", desc = "Activate cached venv for the current cwd" })
     end
 end

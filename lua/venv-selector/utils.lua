@@ -179,16 +179,6 @@ function M.split_string(str)
     return result
 end
 
----Split a command string for Windows execution.
----Currently just delegates to split_string, but exists
----as a dedicated entrypoint for future platform-specific logic.
----
----@param str string
----@return string[] parts
-function M.split_cmd_for_windows(str)
-    return M.split_string(str)
-end
-
 --- Extend a list with multiple other tables.
 --- Note that the list is modified in place
 --- but also returned for convenience.
@@ -200,45 +190,6 @@ function M.extend(dst, ...)
         vim.list_extend(dst, t)
     end
     return dst
-end
-
----Safely access nested table keys
----@param tbl table The table to access
----@param ... string The keys to follow
----@return any|nil The value if found, or nil
-function M.try(tbl, ...)
-    local result = tbl
-    for _, key in ipairs({ ... }) do
-        if result and type(result) == "table" then
-            result = result[key]
-        else
-            return nil
-        end
-    end
-    return result
-end
-
--- ============================================================================
--- Debug helpers
--- ============================================================================
-
----Recursively print a table to stdout (not to logger buffer).
----Intended for quick debugging during development.
----
----@param tbl table
----@param indent? integer
-function M.print_table(tbl, indent)
-    indent = indent or 0
-
-    for k, v in pairs(tbl) do
-        local formatting = string.rep("  ", indent) .. tostring(k) .. ": "
-        if type(v) == "table" then
-            print(formatting)
-            M.print_table(v, indent + 1)
-        else
-            print(formatting .. tostring(v))
-        end
-    end
 end
 
 return M
