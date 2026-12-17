@@ -264,25 +264,12 @@ M.ui = {
     
 ## 🧭 Lsp server information
 
-The plugin takes care to not overwrite your own config. When you select a virtual environment in the picker, it only extends the config for the lsp server with additional python settings to use your selected venv.
+The plugin does not touch your LSP configuration. Activating a virtual environment updates Neovim's own environment (`PATH`, and `VIRTUAL_ENV` or `CONDA_PREFIX`), and a language server uses the environment it was started in:
 
-You can run `:checkhealth vim.lsp` in neovim to see your active lsp servers for your buffers and their configuration.
+- Servers started after the environment is active simply inherit it. For `uv` scripts the environment is resolved while the buffer opens (a warm uv cache takes a few tens of milliseconds), so servers normally start inside it and are never restarted.
+- A server keeps the environment it was started in, so each project's servers keep their own venv. Only a server attached to a buffer whose environment differs from the one the server was started in (picking another venv, a script whose environment still had to be built) is restarted, with its existing config and buffers. Servers of other projects are left alone.
 
-```lua
-vim.lsp: Active Clients ~
-- ty (id: 4)
-  - Version: 0.0.14
-  - Root directory: /mnt/extra/Code/Projects/something
-  - Command: { "ty", "server" }
-  - Settings: {
-      python = {
-        pythonPath = "/mnt/extra/Code/Projects/something/venv/bin/python",
-        venv = "venv",
-        venvPath = "/mnt/extra/Code/Projects/something"
-      }
-    }
-  - Attached buffers: 3
-```
+Servers that read an interpreter from their own settings (for example `python.pythonPath`) are not modified; set that in your LSP config if you want to pin one.
 
 The plugin has been tested with these LSP servers but should work with most/all of them.
 

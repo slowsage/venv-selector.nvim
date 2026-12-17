@@ -2,295 +2,136 @@
 --
 -- UV (PEP 723 "script metadata") integration for venv-selector.nvim.
 --
--- Responsibilities:
--- - Detect whether a python buffer contains PEP 723 script metadata:
---     # /// script
---     ...
---     # ///
--- - If so, run:
---     uv sync --script <file>
---     uv python find --script <file>
--- - Activate the returned interpreter for that buffer as env_type="uv".
+-- For a buffer containing a script block (`# /// script` ... `# ///`) this runs
+--     uv sync --script <file>        (create/refresh the script's environment)
+--     uv python find --script <file> (locate its interpreter)
+-- and activates the interpreter as env_type="uv".
 --
 -- Design notes:
--- - Detection is cached per-buffer per changedtick (cheap BufEnter checks).
--- - All uv work is debounced to avoid repeated runs during typing / rapid events.
--- - The uv flow runs asynchronously using vim.system + coroutines.
--- - Only one uv flow runs at a time per buffer; changes during a run set a pending flag
---   that triggers a single re-run when the current run finishes.
+-- - The flow is asynchronous, but the first activation of a buffer waits briefly for it
+--   (`wait_ms`). With a warm uv cache it completes in ~30ms, so the environment is active before
+--   language servers are spawned and nothing needs restarting. A cold cache outlasts the wait,
+--   the editor carries on, and activation happens when uv finishes.
+-- - One flow per buffer at a time; a refresh request during a run queues exactly one re-run.
+
+require("venv-selector.types")
+local log = require("venv-selector.logger")
 
 local M = {}
 
-require("venv-selector.types")
-local uv = vim.uv
-local log = require("venv-selector.logger")
-local path_mod = require("venv-selector.path")
-
 local has_uv = vim.fn.executable("uv") == 1
 
----@type table<string, venv-selector.UvTimerHandle|nil>
-local timers = {}
-
----@param bufnr integer
----@param tag string
----@param ms integer
----@param fn fun()
-local function debounce(bufnr, tag, ms, fn)
-    local key = ("%d:%s"):format(bufnr, tag)
-    local t = timers[key]
-    if t then
-        t:stop()
-        t:close()
-        timers[key] = nil
-    end
-    local nt = uv.new_timer()
-    if not nt then return end
-    timers[key] = nt
-    nt:start(ms, 0, vim.schedule_wrap(function()
-        timers[key] = nil
-        fn()
-    end))
-end
+---@type table<integer, "running"|"queued">
+local flows = {}
 
 ---@param bufnr integer
 ---@return boolean
-local function valid_py_buf(bufnr)
-    return vim.api.nvim_buf_is_valid(bufnr)
+local function eligible(bufnr)
+    return has_uv
+        and vim.api.nvim_buf_is_valid(bufnr)
         and vim.bo[bufnr].buftype == ""
         and vim.bo[bufnr].filetype == "python"
+        and vim.b[bufnr].venv_selector_disabled ~= true
 end
 
----@param bufnr integer
----@return boolean
-local function is_disabled(bufnr)
-    return vim.api.nvim_buf_is_valid(bufnr) and vim.b[bufnr].venv_selector_disabled == true
-end
-
----@param bufnr integer
----@return boolean
-local function is_uv_buffer_cached(bufnr)
-    if not valid_py_buf(bufnr) then return false end
-
-    local tick = vim.b[bufnr].changedtick or 0
-    local cache_tick = vim.b[bufnr].venv_selector_uv_detect_tick
-    if cache_tick == tick and vim.b[bufnr].venv_selector_uv_detect_val ~= nil then
-        return vim.b[bufnr].venv_selector_uv_detect_val
-    end
-
-    local ok = false
-    local lines = vim.api.nvim_buf_get_lines(bufnr, 0, 200, false)
-    local seen_start = false
-
-    for _, line in ipairs(lines) do
-        if not seen_start then
-            if line:match("^%s*#%s*///%s*script%s*$") then
-                seen_start = true
-            end
-        else
-            if line:match("^%s*#%s*///%s*$") then
-                ok = true
-                break
-            end
-        end
-    end
-
-    vim.b[bufnr].venv_selector_uv_detect_tick = tick
-    vim.b[bufnr].venv_selector_uv_detect_val = ok
-    return ok
-end
-
+---True if the buffer starts a PEP 723 script block and closes it.
 ---@param bufnr integer
 ---@return boolean
 function M.is_uv_buffer(bufnr)
-    return is_uv_buffer_cached(bufnr)
-end
-
----@param prefix string
----@param text string|nil
-local function log_multiline(prefix, text)
-    if not text or text == "" then return end
-    for line in text:gmatch("[^\r\n]+") do
-        log.debug(prefix .. line)
+    if not (vim.api.nvim_buf_is_valid(bufnr) and vim.bo[bufnr].filetype == "python") then
+        return false
     end
-end
-
----@param bufnr integer|nil
----@param tag string
----@param ms integer
----@param fn fun(bufnr: integer)
-local function debounce_uv(bufnr, tag, ms, fn)
-    bufnr = bufnr or vim.api.nvim_get_current_buf()
-    if not valid_py_buf(bufnr) then return end
-    if is_disabled(bufnr) then return end
-    if not is_uv_buffer_cached(bufnr) then return end
-
-    debounce(bufnr, tag, ms, function()
-        if not valid_py_buf(bufnr) then return end
-        if is_disabled(bufnr) then return end
-        if not is_uv_buffer_cached(bufnr) then return end
-        fn(bufnr)
-    end)
-end
-
----@param res venv-selector.SystemResult
----@return string|nil
-local function uv_out(res)
-    return (res.stderr and res.stderr ~= "") and res.stderr or res.stdout
-end
-
----@param text string|nil
----@return string|nil
-local function first_line(text)
-    if not text or text == "" then return nil end
-    for line in text:gmatch("[^\r\n]+") do
-        if line and line ~= "" then return line end
+    local open = false
+    for _, line in ipairs(vim.api.nvim_buf_get_lines(bufnr, 0, 200, false)) do
+        if open and line:match("^%s*#%s*///%s*$") then
+            return true
+        end
+        open = open or line:match("^%s*#%s*///%s*script%s*$") ~= nil
     end
-    return nil
+    return false
+end
+
+---@param bufnr integer
+---@param python string
+local function apply(bufnr, python)
+    if vim.api.nvim_get_current_buf() == bufnr then
+        require("venv-selector.venv").activate_for_buffer(python, "uv", bufnr, { save_cache = false })
+    end
 end
 
 ---@param cmd string[]
----@param opts table
----@return venv-selector.SystemResult
-local function await_system(cmd, opts)
-    local co = coroutine.running()
-    if not co then
-        error("await_system must be called inside a coroutine")
-    end
-
-    vim.system(cmd, opts, function(res)
+---@param cwd string
+---@param on_done fun(stdout: string)
+---@param on_fail fun(msg: string)
+local function uv_run(cmd, cwd, on_done, on_fail)
+    vim.system(cmd, { text = true, cwd = cwd }, function(res)
         vim.schedule(function()
-            local ok, err = coroutine.resume(co, res)
-            if not ok then
-                log.debug("uv2: coroutine resume failed: " .. tostring(err))
+            if res.code == 0 then
+                on_done(vim.trim(res.stdout or ""):match("[^\r\n]+") or "")
+            else
+                on_fail(vim.trim(res.stderr ~= "" and res.stderr or res.stdout))
             end
         end)
     end)
-
-    return coroutine.yield()
 end
 
 ---@param bufnr integer
----@param python_path string
-local function apply_uv_python(bufnr, python_path)
-    if not python_path or python_path == "" then return end
-    if is_disabled(bufnr) then return end
+local function run_flow(bufnr)
+    local file = vim.api.nvim_buf_get_name(bufnr)
+    local cwd = vim.fn.fnamemodify(file, ":h")
 
-    local cur = vim.api.nvim_get_current_buf()
-    if cur ~= bufnr then
+    local function finish()
+        local queued = flows[bufnr] == "queued"
+        flows[bufnr] = nil
+        if queued and eligible(bufnr) then
+            M.activate(bufnr, { refresh = true })
+        end
+    end
+
+    flows[bufnr] = "running"
+    uv_run({ "uv", "sync", "--script", file }, cwd, function()
+        uv_run({ "uv", "python", "find", "--script", file }, cwd, function(python)
+            if python ~= "" and eligible(bufnr) then
+                vim.b[bufnr].venv_selector_uv_python = python
+                apply(bufnr, python)
+            end
+            finish()
+        end, function(msg)
+            log.debug("uv python find failed: " .. msg)
+            finish()
+        end)
+    end, function(msg)
+        vim.notify(msg ~= "" and msg or "uv sync failed", vim.log.levels.ERROR, { title = "VenvSelector" })
+        finish()
+    end)
+end
+
+---Make the buffer's uv environment the active one.
+---@param bufnr integer
+---@param opts? { refresh?: boolean, wait_ms?: integer } refresh: re-run uv even if already resolved;
+---  wait_ms: block up to this long for a flow that is started or already running.
+function M.activate(bufnr, opts)
+    opts = opts or {}
+    if not (eligible(bufnr) and M.is_uv_buffer(bufnr)) then
         return
     end
 
-    if path_mod.current_python_path == python_path then return end
-    require("venv-selector.venv").activate_for_buffer(python_path, "uv", bufnr, { save_cache = false })
-end
-
----@param bufnr integer
----@param file string
----@return boolean
-local function uv_sync(bufnr, file)
-    if not has_uv then return false end
-    if not file or file == "" then return false end
-    if is_disabled(bufnr) then return false end
-
-    local cmd = { "uv", "sync", "--script", file }
-    local res = await_system(cmd, { text = true, cwd = vim.fn.fnamemodify(file, ":h") })
-    log_multiline("uv sync: ", uv_out(res))
-
-    if res.code ~= 0 then
-        vim.notify(uv_out(res) or "uv sync failed", vim.log.levels.ERROR, { title = "VenvSelector" })
-        return false
+    local known = vim.b[bufnr].venv_selector_uv_python
+    if known and not opts.refresh then
+        return apply(bufnr, known)
     end
-    return true
-end
 
----@param bufnr integer
----@param file string
----@return string|nil
-local function uv_python_find(bufnr, file)
-    if not has_uv then return nil end
-    if not file or file == "" then return nil end
-    if is_disabled(bufnr) then return nil end
-
-    local cmd = { "uv", "python", "find", "--script", file }
-    local res = await_system(cmd, { text = true, cwd = vim.fn.fnamemodify(file, ":h") })
-    if res.code ~= 0 then
-        return nil
+    if flows[bufnr] then
+        flows[bufnr] = opts.refresh and "queued" or flows[bufnr]
+        return
     end
-    return first_line(uv_out(res))
-end
 
----@param bufnr integer
-local function finish_uv_run(bufnr)
-    vim.b[bufnr].venv_selector_uv_running = false
-    if vim.b[bufnr].venv_selector_uv_pending then
-        vim.b[bufnr].venv_selector_uv_pending = false
-        M.run_uv_flow_if_needed(bufnr)
+    run_flow(bufnr)
+    if opts.wait_ms then
+        vim.wait(opts.wait_ms, function()
+            return flows[bufnr] == nil
+        end, 5)
     end
-end
-
----@param bufnr integer
-local function start_uv_flow_async(bufnr)
-    local co = coroutine.create(function()
-        local ok, err = xpcall(function()
-            if is_disabled(bufnr) then return end
-
-            local file = vim.api.nvim_buf_get_name(bufnr)
-            if file == "" then return end
-
-            if not uv_sync(bufnr, file) then return end
-            local python_path = uv_python_find(bufnr, file)
-            if python_path and python_path ~= "" then
-                vim.b[bufnr].venv_selector_uv_last_tick = vim.b[bufnr].changedtick or 0
-                vim.b[bufnr].venv_selector_uv_last_python = python_path
-                apply_uv_python(bufnr, python_path)
-            end
-        end, debug.traceback)
-
-        finish_uv_run(bufnr)
-
-        if not ok then
-            log.debug("uv2: uv flow error: " .. tostring(err))
-        end
-    end)
-
-    local ok, err = coroutine.resume(co)
-    if not ok then
-        finish_uv_run(bufnr)
-        log.debug("uv2: coroutine start failed: " .. tostring(err))
-    end
-end
-
----@param bufnr integer|nil
-function M.run_uv_flow_if_needed(bufnr)
-    debounce_uv(bufnr, "uvflow", 120, function(b)
-        local tick = vim.b[b].changedtick or 0
-        if vim.b[b].venv_selector_uv_last_tick == tick then
-            return
-        end
-
-        if vim.b[b].venv_selector_uv_running then
-            vim.b[b].venv_selector_uv_pending = true
-            return
-        end
-
-        vim.b[b].venv_selector_uv_running = true
-        start_uv_flow_async(b)
-    end)
-end
-
----@param bufnr integer|nil
-function M.ensure_uv_buffer_activated(bufnr)
-    debounce_uv(bufnr, "uviens", 80, function(b)
-        if is_disabled(b) then return end
-
-        local last_python = vim.b[b].venv_selector_uv_last_python
-        if last_python and last_python ~= "" then
-            apply_uv_python(b, last_python)
-            return
-        end
-
-        M.run_uv_flow_if_needed(b)
-    end)
 end
 
 return M

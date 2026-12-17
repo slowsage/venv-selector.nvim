@@ -55,40 +55,16 @@ function M.file_dir()
 end
 
 function M.restart_lsp_servers()
-    local bufnr = vim.api.nvim_get_current_buf()
-
-    -- Clear memo so "same venv" triggers a restart.
-    local hooks = require("venv-selector.hooks")
-    local pr = require("venv-selector.project_root").key_for_buf(bufnr) or ""
-    hooks.clear_restart_memo_for_root(pr)
-
-    -- Re-run hooks with current active venv (forces gate.request restarts).
-    -- This assumes your active state fields exist (path.current_python_path/current_type).
-    local path = require("venv-selector.path")
-    local py = path.current_python_path
-    local ty = path.current_type
-
-    local user_hooks = require("venv-selector.config").user_settings.hooks or {}
-    for _, hook in pairs(user_hooks) do
-        pcall(hook, py, ty, bufnr)
-    end
+    require("venv-selector.hooks").restart_python_lsps(vim.api.nvim_get_current_buf())
 end
 
 function M.stop_lsp_servers()
     local bufnr = vim.api.nvim_get_current_buf()
 
-    -- 1) Always stop plugin-owned python LSP clients for this buffer.
-    local hooks_mod = require("venv-selector.hooks")
-    hooks_mod.stop_plugin_python_lsps_for_buf(bufnr)
+    require("venv-selector.hooks").stop_python_lsps(bufnr)
 
-    -- Ensure selecting the same venv again triggers restarts.
-    local pr = require("venv-selector.project_root").key_for_buf(bufnr) or ""
-    hooks_mod.clear_restart_memo_for_root(pr)
-
-    -- 2) Optional: notify user hooks for any additional cleanup they want.
-    -- Convention: (nil,nil,bufnr) means "stop/cleanup".
-    local hooks = require("venv-selector.config").user_settings.hooks or {}
-    for _, hook in pairs(hooks) do
+    -- Convention: (nil, nil, bufnr) tells user hooks to stop/clean up.
+    for _, hook in pairs(require("venv-selector.config").user_settings.hooks) do
         pcall(hook, nil, nil, bufnr)
     end
 end
@@ -101,32 +77,14 @@ end
 
 function M.deactivate()
     local bufnr = vim.api.nvim_get_current_buf()
+    local venv = require("venv-selector.venv")
 
     -- Prevent auto-restore (BufEnter/cache/uv) from re-activating this buffer.
-    if vim.api.nvim_buf_is_valid(bufnr) then
-        vim.b[bufnr].venv_selector_disabled = true
-    end
+    vim.b[bufnr].venv_selector_disabled = true
 
-    -- Capture root before clearing state; used to clear hook memoization.
-    local project_root = require("venv-selector.project_root").key_for_buf(bufnr) or ""
-
-    local hooks = require("venv-selector.hooks")
-
-    -- 1) Stop only plugin-owned python LSP clients attached to this buffer.
-    local stopped_keys = hooks.stop_plugin_python_lsps_for_buf(bufnr)
-
-    -- Clear restart memo so selecting the same venv again forces restart.
-    hooks.clear_restart_memo_for_root(project_root)
-
-    -- 2) Clear plugin active state so re-activation is not skipped.
-    require("venv-selector.venv").clear_active_state(bufnr)
-
-    -- 3) Restore baseline python LSP configs.
-    hooks.restore_original_python_lsps_for_buf(bufnr, stopped_keys)
-
-    -- 4) PATH/env cleanup.
-    require("venv-selector.path").remove_current()
-    require("venv-selector.venv").unset_env_variables()
+    -- Remove the environment, then restart the buffer's servers that were spawned in it.
+    venv.clear_active_state(bufnr)
+    require("venv-selector.hooks").restart_python_lsps(bufnr, true)
 end
 
 local function setup_notify()

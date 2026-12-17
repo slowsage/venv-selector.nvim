@@ -38,6 +38,11 @@ end
 
 ---@param bufnr? integer
 function M.clear_active_state(bufnr)
+    -- Remove the environment first: remove_current() needs current_python_path.
+    path.remove_current()
+    M.unset_env_variables()
+    require("venv-selector.hooks").env_changed(nil)
+
     path.current_python_path = nil
     path.current_venv_path = nil
     path.current_type = nil
@@ -98,18 +103,18 @@ local function do_activate(python_path, env_type, bufnr, opts)
     local pr = require("venv-selector.project_root").key_for_buf(bufnr)
     active_project_root = pr
 
-    local count = 0
-    local hooks = require("venv-selector.config").user_settings.hooks
-    for _, hook in pairs(hooks) do
-        count = count + hook(python_path, env_type, bufnr)
-    end
-
     local cache = require("venv-selector.cached_venv")
     if opts.save_cache ~= false then
         cache.save(python_path, env_type, bufnr)
     end
 
+    -- Environment first: language servers (re)started by the hooks inherit it.
     M.update_paths(python_path, env_type)
+    require("venv-selector.hooks").env_changed(python_path)
+
+    for _, hook in pairs(config.user_settings.hooks) do
+        hook(python_path, env_type, bufnr)
+    end
 
     local on_venv_activate_callback = config.user_settings.options.on_venv_activate_callback
     if on_venv_activate_callback ~= nil then
@@ -158,10 +163,7 @@ function M.update_paths(venv_path, env_type)
     path.update_python_dap(venv_path)
     path.save_selected_python(venv_path)
 
-    if env_type == "uv" then
-        M.unset_env("VIRTUAL_ENV")
-        M.unset_env("CONDA_PREFIX")
-    elseif env_type == "anaconda" then
+    if env_type == "anaconda" then
         M.unset_env("VIRTUAL_ENV")
 
         local base_path

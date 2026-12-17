@@ -151,39 +151,33 @@ require("venv-selector").activate_from_path("/home/you/.local/share/venvs/myproj
 - Signature: `vs.deactivate()`
 - Purpose: Programmatically deactivate the active virtual environment for the current buffer:
   - Prevents automatic restoration on BufEnter for that buffer.
-  - Stops Python LSP clients that were started or modified by venv-selector.
-  - Restarts Python LSP clients using the previously snapshotted baseline configuration.
   - Removes environment variables and PATH modifications applied by the plugin.
+  - Restarts running Python LSP clients so they come back up without the environment.
   - Clears internal activation state so the same environment can be reactivated immediately.
 - Example:
 ```lua
 require("venv-selector").deactivate()
 ```
 - Notes:
-  - Deactivation restores the LSP configuration to the snapshotted baseline taken before venv-selector modified the client.
-  - Because Neovim LSP clients cannot be mutated in place, deactivation stops plugin-managed clients and restarts them using the stored baseline config.
-  - If other plugins or user code dynamically alter LSP client configuration after the snapshot was taken, those changes will not automatically be re-applied.
-  - In highly customized LSP setups, you may still need to manually re-attach or restart clients to fully restore your desired configuration.
+  - A language server uses the environment it was started in, so deactivation restarts the buffer's Python LSP clients that were started inside the environment (same config, same buffers). Clients of other projects are left alone.
 
 <br>
 
 <a id="stop_lsp_servers"></a>
 ### 🛑 vs.stop_lsp_servers()
 - Signature: `vs.stop_lsp_servers()`
-- Purpose: Stop Python LSP clients that were started or modified by venv-selector for the current buffer.
+- Purpose: Stop the Python LSP clients attached to the current buffer.
 - This is useful when you want to force a clean LSP restart while keeping the currently active virtual environment.
 - Example:
 ```lua
 require("venv-selector").stop_lsp_servers()
 ```
 - Notes:
-  - Only plugin-managed Python LSP clients attached to the current buffer are stopped.
-  - It doesnt stop lsp servers that are not activated by the plugin. So before activating a venv, this function doesnt do anything.
+  - Only Python LSP clients (those whose config lists the `python` filetype) attached to the current buffer are stopped.
   - Python LSP clients attached exclusively to other buffers are not affected.
   - Unrelated non-Python LSP clients are not affected.
-  - If it stops the only Python LSP clients running, activate_from_path() or the picker will will not restart anything until LSP clients are started again (e.g. :LspStart, reopening buffer, or whatever starts them in your setup).
+  - Once stopped, clients are not restarted until something starts them again (e.g. :LspStart, reopening the buffer, or whatever starts them in your setup). Clients started afterwards inherit the active environment.
 - This does not:
-  - Restore baseline LSP configuration
   - Clear the active virtual environment state
   - Remove environment variables or PATH modifications
   - Prevent automatic re-activation
@@ -195,7 +189,7 @@ require("venv-selector").stop_lsp_servers()
 ### 🔄 vs.restart_lsp_servers()
 
 Signature: vs.restart_lsp_servers()
-Purpose: Force a clean restart of plugin-managed Python LSP clients for the current buffer while keeping the currently active virtual environment.
+Purpose: Force a clean restart of the Python LSP clients attached to the current buffer while keeping the currently active virtual environment.
 Example:
 ```lua
 local vs = require("venv-selector")
@@ -205,14 +199,14 @@ vs.restart_lsp_servers()
 ```
 
 - Notes:
-  - Only plugin-managed Python LSP clients attached to the current buffer are restarted.
+  - Python LSP clients attached to the current buffer are restarted (same config, same buffers), whether or not their environment is out of date.
   - The active virtual environment remains unchanged.
   - Environment variables and PATH modifications are preserved.
   - This is useful when:
     - You installed or removed Python packages.
     - You modified interpreter-related configuration.
     - LSP diagnostics appear stale or inconsistent.
-  - If no plugin-managed Python LSP clients exist for the current buffer (for example, before any activation), this function is a no-op.
+  - If no Python LSP clients are attached to the buffer, this function is a no-op.
   - Unrelated non-Python LSP clients are not affected.
 
 
@@ -228,8 +222,8 @@ vs.activate_from_path("/home/me/.venvs/myproject/bin/python", "venv")
 
 This:
 - Activates the environment
-- Restarts Python LSP clients with venv-aware settings
 - Updates PATH / environment variables
+- Restarts the buffer's Python LSP clients that were started in a different environment (servers started later inherit it)
 
 <br>
 
@@ -237,7 +231,7 @@ This:
 ```lua
 local vs = require("venv-selector")
 
--- Stop only plugin-managed Python LSP clients
+-- Stop the Python LSP clients attached to this buffer
 vs.stop_lsp_servers()
 
 -- They can then be restarted by re-activating or via normal lifecycle
@@ -252,7 +246,6 @@ Use this when:
 This does not:
 - Clear active environment state
 - Remove PATH / VIRTUAL_ENV
-- Restore baseline LSP configuration
 
 <br>
 

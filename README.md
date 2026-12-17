@@ -49,7 +49,7 @@
 5. Optionally open other python files in other projects and do steps 2-4 again.
 6. You can now switch between their buffers and the plugin remembers the selected venv for each project.
 
-The plugin configures your LSP to use the selected venv and also sets `VIRTUAL_ENV` or `CONDA_PREFIX` for use in terminals started from Neovim.
+The plugin activates the selected venv in Neovim's environment (`PATH` and `VIRTUAL_ENV` or `CONDA_PREFIX`). Terminals and language servers started from Neovim inherit it, and running Python language servers are restarted when the environment changes.
 
 If you don't see your expected venvs in the picker, you can add your own searches. See [Creating your own searches](docs/USAGE.md#🔎-creating-your-own-searches) for examples.
 

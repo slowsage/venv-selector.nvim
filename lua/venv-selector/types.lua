@@ -212,19 +212,6 @@ local M = {}
 
 
 
----@class venv-selector.LspBufSet
----@field [integer] true
-
----@class venv-selector.LspGateJob
----@field cfg table
----@field bufs venv-selector.LspBufSet
-
----@class venv-selector.LspGateState
----@field gen table<string, integer>
----@field inflight table<string, boolean>
----@field pending table<string, venv-selector.LspGateJob|nil>
----@field timer table<string, venv-selector.UvTimerHandle|nil>
-
 ---@class venv-selector.SearchConfig
 ---@field command string
 ---@field execute_command? string
@@ -247,7 +234,6 @@ local M = {}
 
 ---@alias venv-selector.UserCommandOpts vim.api.keyset.user_command
 
----@alias venv-selector.UvTimerHandle uv.uv_timer_t
 
 
 ---@class venv-selector.SystemResult

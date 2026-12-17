@@ -4,6 +4,9 @@ require("venv-selector.types")
 
 local M = {}
 
+-- How long the first activation of a uv script buffer may block for uv (see uv2.lua).
+local UV_WAIT_MS = 150
+
 function M.create()
     ---@param bufnr integer
     ---@return boolean
@@ -31,16 +34,10 @@ function M.create()
             return
         end
 
-        local venv = require("venv-selector.venv")
-        local path = require("venv-selector.path")
-
-        -- Clear plugin-owned global state (prevents "already active" too).
-        -- Keep the disabled flag intact.
-        venv.clear_active_state(bufnr)
-
-        -- Ensure PATH/env is not left pointing at some other buffer's env (e.g. UV).
-        path.remove_current()
-        venv.unset_env_variables()
+        -- Clears plugin-owned global state (prevents "already active" too) and removes the
+        -- environment, so PATH is not left pointing at some other buffer's env (e.g. UV).
+        -- Keeps the disabled flag intact.
+        require("venv-selector.venv").clear_active_state(bufnr)
     end
 
     -- ============================================================
@@ -109,8 +106,17 @@ function M.create()
 
         cached.ensure_buffer_last_venv_activated(bufnr)
         cached.ensure_cached_venv_activated(bufnr)
-        uv2.ensure_uv_buffer_activated(bufnr)
+        uv2.activate(bufnr, { wait_ms = UV_WAIT_MS })
     end
+
+    -- A server attaching under a different environment than its buffer wants (it was spawned
+    -- before the environment was activated, e.g. while uv was still building it) is restarted.
+    vim.api.nvim_create_autocmd("LspAttach", {
+        group = uv_group,
+        callback = function(args)
+            require("venv-selector.hooks").restart_python_lsps(args.buf, true)
+        end,
+    })
 
     vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile" }, {
         group = uv_group,
@@ -148,7 +154,7 @@ function M.create()
                 enforce_deactivated_global_state(bufnr)
                 return
             end
-            require("venv-selector.uv2").run_uv_flow_if_needed(bufnr)
+            require("venv-selector.uv2").activate(bufnr, { refresh = true })
         end,
     })
 end
