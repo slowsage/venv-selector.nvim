@@ -1,6 +1,6 @@
 -- lua/venv-selector/uv2.lua
 --
--- UV (PEP 723 script metadata) integration using vim.async + vim.system.
+-- UV (PEP 723 script metadata) integration using vim.async + vim.system + uv sync JSON output.
 
 local async = vim.async
 local path = require("venv-selector.path")
@@ -48,28 +48,34 @@ end
 ---@return vim.async.Task
 local function start_flow(bufnr)
     local file = vim.api.nvim_buf_get_name(bufnr)
-    local opts = { text = true, cwd = vim.fs.dirname(file) }
+    local cmd = { "uv", "sync", "--script", file, "--output-format", "json", "--preview-features", "json-output" }
 
     local task = async.run(function()
-        local sync = async.await(3, vim.system, { "uv", "sync", "--script", file }, opts)
-        if sync.code ~= 0 then
-            local msg = vim.trim(sync.stderr ~= "" and sync.stderr or sync.stdout)
-            async.await(1, vim.schedule)
+        local res = async.await(3, vim.system, cmd, { text = true, cwd = vim.fs.dirname(file) })
+        async.await(1, vim.schedule)
+
+        if res.code ~= 0 then
+            local msg = vim.trim(res.stderr ~= "" and res.stderr or res.stdout)
             vim.notify(msg ~= "" and msg or "uv sync failed", vim.log.levels.ERROR, { title = "VenvSelector" })
             return
         end
 
-        local find = async.await(3, vim.system, { "uv", "python", "find", "--script", file }, opts)
-        async.await(1, vim.schedule)
-        if find.code ~= 0 then
-            config.log.debug("uv python find failed:", vim.trim(find.stderr ~= "" and find.stderr or find.stdout))
+        local data = vim.npcall(vim.json.decode, res.stdout)
+        local sync = data and data.sync
+        local python = sync and sync.environment and sync.environment.python and sync.environment.python.path
+        if not python or python == "" then
+            config.log.debug("uv sync JSON missing python path:", res.stdout)
             return
         end
 
-        local python = vim.trim(find.stdout or ""):match("[^\r\n]+") or ""
-        if python ~= "" and eligible(bufnr) then
+        if eligible(bufnr) then
+            local unchanged = path.current_python_path == python
             vim.b[bufnr].venv_selector_uv_python = python
             apply(bufnr, python)
+            -- Dependencies changed under the same interpreter path: restart LSPs to pick them up.
+            if unchanged and sync.changes and #sync.changes > 0 then
+                require("venv-selector.hooks").restart_python_lsps(bufnr)
+            end
         end
     end)
 
@@ -97,17 +103,12 @@ function M.activate(bufnr, opts)
     end
 
     local task = tasks[bufnr]
-    if task then
-        if not opts.refresh then
-            if opts.wait_ms then
-                task:pwait(opts.wait_ms)
-            end
-            return
-        end
+    if task and opts.refresh then
         task:close()
+        task = nil
     end
 
-    task = start_flow(bufnr)
+    task = task or start_flow(bufnr)
     if opts.wait_ms then
         task:pwait(opts.wait_ms)
     end

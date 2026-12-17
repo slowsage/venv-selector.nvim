@@ -43,18 +43,17 @@ local SOURCE_PRIO = (function()
     return p
 end)()
 
----@param p1 string
----@param p2 string
+---@param p string
+---@param target_segs string[]
 ---@return integer
-local function path_similarity(p1, p2)
-    if p1 == "" or p2 == "" then
+local function path_similarity(p, target_segs)
+    if p == "" or #target_segs == 0 then
         return 0
     end
-    local s1 = vim.split(vim.fs.normalize(p1), "/")
-    local s2 = vim.split(vim.fs.normalize(p2), "/")
+    local segs = vim.split(vim.fs.normalize(p), "/")
     local n = 0
-    for i = 1, math.min(#s1, #s2) do
-        if s1[i] ~= s2[i] then
+    for i = 1, math.min(#segs, #target_segs) do
+        if segs[i] ~= target_segs[i] then
             break
         end
         n = n + 1
@@ -89,6 +88,7 @@ end
 local function prepare_results(results)
     local active_py = path.current_python_path
     local cur_dir = path.file_dir() or ""
+    local cur_segs = cur_dir ~= "" and vim.split(vim.fs.normalize(cur_dir), "/") or {}
     table.sort(results, function(a, b)
         local aa, ba = a.path == active_py, b.path == active_py
         if aa ~= ba then
@@ -98,7 +98,7 @@ local function prepare_results(results)
         if pa ~= pb then
             return pa > pb
         end
-        local sa, sb = path_similarity(a.path, cur_dir), path_similarity(b.path, cur_dir)
+        local sa, sb = path_similarity(a.path, cur_segs), path_similarity(b.path, cur_segs)
         if sa ~= sb then
             return sa > sb
         end
@@ -112,22 +112,10 @@ local function select_entry(entry)
     if not entry then
         return
     end
-    local alt = vim.fn.bufnr("#")
-    local bufnr = path.is_python_buf(alt) and alt or nil
-    if not bufnr then
-        for _, b in ipairs(vim.api.nvim_list_bufs()) do
-            if path.is_python_buf(b) and vim.api.nvim_buf_get_name(b) ~= "" then
-                bufnr = b
-                break
-            end
-        end
-    end
-    require("venv-selector.venv").activate_for_buffer(
-        entry.path,
-        entry.type,
-        bufnr or vim.api.nvim_get_current_buf(),
-        { save_cache = true, source = entry.source }
-    )
+    require("venv-selector.venv").activate_for_buffer(entry.path, entry.type, path.find_python_buf(), {
+        save_cache = true,
+        source = entry.source,
+    })
 end
 
 -- ============================================================================
@@ -179,14 +167,8 @@ DRIVERS["mini-pick"] = function(on_select, on_close)
                 return
             end
             started = true
-            vim.api.nvim_create_autocmd("User", {
-                pattern = "MiniPickStop",
-                once = true,
-                callback = on_close,
-            })
-            mini_pick.start({
-                source = { name = "Virtual environments", items = items, choose = on_select },
-            })
+            vim.api.nvim_create_autocmd("User", { pattern = "MiniPickStop", once = true, callback = on_close })
+            mini_pick.start({ source = { name = "Virtual environments", items = items, choose = on_select } })
         elseif mini_pick.is_picker_active() then
             mini_pick.set_picker_items(items)
             mini_pick.refresh()
@@ -331,17 +313,12 @@ end
 ---@param setting string
 ---@return string|nil
 local function resolve_picker(setting)
-    if setting == "auto" then
-        for _, spec in ipairs(PICKERS) do
-            if not spec.module or vim.npcall(require, spec.module) then
-                return spec.name
-            end
-        end
-        return "native"
-    end
     for _, spec in ipairs(PICKERS) do
-        if spec.name == setting then
-            if not spec.module or vim.npcall(require, spec.module) then
+        local available = not spec.module or vim.npcall(require, spec.module) ~= nil
+        if setting == "auto" and available then
+            return spec.name
+        elseif spec.name == setting then
+            if available then
                 return spec.name
             end
             local msg = ("VenvSelect: picker '%s' is not installed."):format(setting)

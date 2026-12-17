@@ -7,12 +7,8 @@ local M = {}
 local NOOP = function() end
 local noop_log = { trace = NOOP, debug = NOOP, info = NOOP, warn = NOOP, error = NOOP }
 
-local function create_logger()
-    return vim.npcall(vim.log.new, { name = "venv-selector", level = vim.log.levels.OFF }) or noop_log
-end
-
 ---@type vim.Log
-M.log = create_logger()
+M.log = vim.npcall(vim.log.new, { name = "venv-selector", level = vim.log.levels.OFF }) or noop_log
 
 ---@param level? string|integer
 function M.set_log_level(level)

@@ -23,11 +23,9 @@ local path_dir = nil
 
 ---@param dir string|nil
 local function set_path_dir(dir)
-    local parts = vim.iter(vim.split(vim.env.PATH or "", PATH_SEP, { plain = true, trimempty = true }))
-        :filter(function(p)
-            return p ~= path_dir and p ~= dir
-        end)
-        :totable()
+    local parts = vim.tbl_filter(function(p)
+        return p ~= path_dir and p ~= dir
+    end, vim.split(vim.env.PATH or "", PATH_SEP, { plain = true, trimempty = true }))
     if dir then
         table.insert(parts, 1, dir)
     end
@@ -69,6 +67,29 @@ function M.is_python_buf(bufnr)
         and vim.api.nvim_buf_is_valid(bufnr)
         and vim.bo[bufnr].buftype == ""
         and vim.bo[bufnr].filetype == "python"
+end
+
+---Best-effort python context buffer (explicit -> current -> alternate -> any named python buf -> current).
+---@param preferred? integer
+---@return integer
+function M.find_python_buf(preferred)
+    if type(preferred) == "number" and vim.api.nvim_buf_is_valid(preferred) then
+        return preferred
+    end
+    local cur = vim.api.nvim_get_current_buf()
+    if M.is_python_buf(cur) then
+        return cur
+    end
+    local alt = vim.fn.bufnr("#")
+    if M.is_python_buf(alt) then
+        return alt
+    end
+    for _, b in ipairs(vim.api.nvim_list_bufs()) do
+        if M.is_python_buf(b) and vim.api.nvim_buf_get_name(b) ~= "" then
+            return b
+        end
+    end
+    return cur
 end
 
 ---@param bufnr? integer

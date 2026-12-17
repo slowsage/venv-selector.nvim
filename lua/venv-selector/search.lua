@@ -21,20 +21,6 @@ function M.stop_search()
     end
 end
 
----@param opts? { bufnr?: integer }
----@return integer
-local function resolve_context_bufnr(opts)
-    if opts and type(opts.bufnr) == "number" and vim.api.nvim_buf_is_valid(opts.bufnr) then
-        return opts.bufnr
-    end
-    local cur = vim.api.nvim_get_current_buf()
-    if path.is_python_buf(cur) then
-        return cur
-    end
-    local alt = vim.fn.bufnr("#")
-    return path.is_python_buf(alt) and alt or cur
-end
-
 ---@param s string
 ---@param vars table<string, string|nil>
 ---@return string|nil
@@ -53,6 +39,29 @@ local function substitute(s, vars)
     return not missing and out or nil
 end
 
+---@param has_ws boolean
+---@param base_vars table<string, string|nil>
+---@param workspaces string[]
+---@param fn fun(vars: table<string, string|nil>): any
+---@return any[]
+local function expand_with_workspaces(has_ws, base_vars, workspaces, fn)
+    local out = {}
+    if has_ws then
+        for _, ws in ipairs(workspaces) do
+            local v = fn(vim.tbl_extend("force", base_vars, { WORKSPACE_PATH = ws }))
+            if v then
+                out[#out + 1] = v
+            end
+        end
+    else
+        local v = fn(base_vars)
+        if v then
+            out[1] = v
+        end
+    end
+    return out
+end
+
 ---Expand a SearchDef into zero or more argv lists ready for vim.system().
 ---@param def venv-selector.SearchDef
 ---@param ctx { fd: string, cwd: string, file: string|nil, file_dir: string|nil, workspaces: string[] }
@@ -63,22 +72,15 @@ local function build_argvs(def, ctx)
     if def.pattern and def.dirs then
         local dirs, seen = {}, {}
         for _, tmpl in ipairs(def.dirs) do
-            local candidates = {}
-            if tmpl:find("$WORKSPACE_PATH", 1, true) then
-                for _, ws in ipairs(ctx.workspaces) do
-                    candidates[#candidates + 1] = substitute(tmpl, vim.tbl_extend("force", base_vars, { WORKSPACE_PATH = ws }))
-                end
-            else
-                candidates[1] = substitute(tmpl, base_vars)
-            end
-            for _, d in ipairs(candidates) do
-                if d and d ~= "" then
-                    d = vim.fs.normalize(d)
-                    local st = not seen[d] and vim.uv.fs_stat(d)
-                    if st and st.type == "directory" then
-                        seen[d] = true
-                        dirs[#dirs + 1] = d
-                    end
+            local expanded = expand_with_workspaces(tmpl:find("$WORKSPACE_PATH", 1, true) ~= nil, base_vars, ctx.workspaces, function(vars)
+                return substitute(tmpl, vars)
+            end)
+            for _, d in ipairs(expanded) do
+                d = vim.fs.normalize(d)
+                local st = d ~= "" and not seen[d] and vim.uv.fs_stat(d)
+                if st and st.type == "directory" then
+                    seen[d] = true
+                    dirs[#dirs + 1] = d
                 end
             end
         end
@@ -98,11 +100,11 @@ local function build_argvs(def, ctx)
         return {}
     end
 
-    local shell_prefix = type(def.command) == "string"
-        and vim.list_extend({ vim.o.shell }, vim.split(vim.o.shellcmdflag, "%s+", { trimempty = true }))
-        or nil
+    local is_str = type(def.command) == "string"
+    local shell_prefix = is_str and vim.list_extend({ vim.o.shell }, vim.split(vim.o.shellcmdflag, "%s+", { trimempty = true })) or nil
+    local raw = is_str and def.command or table.concat(def.command --[[@as string[] ]], " ")
 
-    local function expand_cmd(vars)
+    return expand_with_workspaces(raw:find("$WORKSPACE_PATH", 1, true) ~= nil, base_vars, ctx.workspaces, function(vars)
         if shell_prefix then
             local expanded = substitute(def.command --[[@as string]], vars)
             return expanded and vim.list_extend(vim.deepcopy(shell_prefix), { expanded }) or nil
@@ -116,22 +118,7 @@ local function build_argvs(def, ctx)
             argv[#argv + 1] = vim.fs.normalize(expanded)
         end
         return argv
-    end
-
-    local raw = type(def.command) == "string" and def.command or table.concat(def.command, " ")
-    if raw:find("$WORKSPACE_PATH", 1, true) then
-        local out = {}
-        for _, ws in ipairs(ctx.workspaces) do
-            local argv = expand_cmd(vim.tbl_extend("force", base_vars, { WORKSPACE_PATH = ws }))
-            if argv then
-                out[#out + 1] = argv
-            end
-        end
-        return out
-    end
-
-    local argv = expand_cmd(base_vars)
-    return argv and { argv } or {}
+    end)
 end
 
 ---@param picker venv-selector.Picker
@@ -142,7 +129,7 @@ function M.run_search(picker, opts)
     local run_id = current_run
     local settings = config.user_settings
     local options = settings.options
-    local bufnr = resolve_context_bufnr(opts)
+    local bufnr = path.find_python_buf(opts and opts.bufnr)
     local file = vim.api.nvim_buf_get_name(bufnr)
     if file == "" then
         file = vim.fn.expand("#:p")
@@ -156,11 +143,9 @@ function M.run_search(picker, opts)
         workspaces = path.workspace_folders(bufnr),
     }
 
-    local searches = settings.search
-    if opts and type(opts.args) == "string" and opts.args ~= "" then
-        searches = { interactive = { command = opts.args } }
-    end
-
+    local searches = (opts and type(opts.args) == "string" and opts.args ~= "")
+        and { interactive = { command = opts.args } }
+        or settings.search
     local timeout_ms = (options.search_timeout or 5) * 1000
 
     local task = async.run(function()
@@ -171,7 +156,7 @@ function M.run_search(picker, opts)
                     async.run(function()
                         config.log.debug("Executing search", name, argv)
                         local buf = ""
-                        local function emit_lines(lines)
+                        local function emit(lines)
                             vim.schedule(function()
                                 if run_id ~= current_run then
                                     return
@@ -198,16 +183,15 @@ function M.run_search(picker, opts)
                             stdout = function(_, data)
                                 if not data then
                                     if buf ~= "" then
-                                        emit_lines({ buf })
+                                        emit({ buf })
                                         buf = ""
                                     end
                                     return
                                 end
-                                buf = buf .. data
-                                local lines = vim.split(buf, "\r?\n")
+                                local lines = vim.split(buf .. data, "\r?\n")
                                 buf = table.remove(lines) or ""
                                 if #lines > 0 then
-                                    emit_lines(lines)
+                                    emit(lines)
                                 end
                             end,
                         })

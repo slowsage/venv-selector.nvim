@@ -1,8 +1,10 @@
 -- lua/venv-selector/init.lua
 --
--- Public API, setup(), and user commands for venv-selector.nvim (Neovim 0.13+).
+-- Public API, setup(), autocmds, and user commands for venv-selector.nvim (Neovim 0.13+).
 
 local M = {}
+
+local UV_WAIT_MS = 150
 
 ---@return string|nil
 function M.python()
@@ -75,6 +77,44 @@ function M.statusline(kind)
     return venv_path and venv_path ~= "" and ("󰈺 " .. vim.fs.basename(venv_path) .. " ") or ""
 end
 
+local function register_autocmds()
+    local group = vim.api.nvim_create_augroup("VenvSelector", { clear = true })
+
+    vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile", "FileType", "BufEnter" }, {
+        group = group,
+        callback = function(args)
+            local bufnr = args.buf
+            if not require("venv-selector.path").is_python_buf(bufnr) then
+                return
+            end
+            if vim.b[bufnr].venv_selector_disabled then
+                return require("venv-selector.venv").clear_active_state(bufnr)
+            end
+
+            local uv2 = require("venv-selector.uv2")
+            if uv2.is_uv_buffer(bufnr) then
+                uv2.activate(bufnr, { wait_ms = UV_WAIT_MS })
+            else
+                require("venv-selector.cached_venv").restore(bufnr)
+            end
+        end,
+    })
+
+    vim.api.nvim_create_autocmd("BufWritePost", {
+        group = group,
+        callback = function(args)
+            require("venv-selector.uv2").activate(args.buf, { refresh = true })
+        end,
+    })
+
+    vim.api.nvim_create_autocmd("LspAttach", {
+        group = group,
+        callback = function(args)
+            require("venv-selector.hooks").restart_python_lsps(args.buf, true)
+        end,
+    })
+end
+
 local function register_commands()
     vim.api.nvim_create_user_command("VenvSelect", function(opts)
         require("venv-selector.gui").open({ args = opts.args })
@@ -114,7 +154,7 @@ function M.setup(conf)
 
     local config = require("venv-selector.config")
     config.store(conf)
-    require("venv-selector.autocmds").create()
+    register_autocmds()
 
     if not config.user_settings.options.fd_binary_name then
         local msg = "Cannot find fd binary on PATH. Set options.fd_binary_name."
